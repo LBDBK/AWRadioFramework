@@ -31,12 +31,67 @@ public class AWNativeRadioSkipService extends ScriptableService {
   }
 
   private func GetStationNameByIndex(index: Int32) -> CName {
-    if index < 0
-      || index >= RadioStationDataProvider.GetStationsCount() {
-      return n"";
+    if Equals(index, 0) {
+      return n"radio_station_02_aggro_ind";
     }
 
-    return RadioStationDataProvider.GetStationNameByIndex(index);
+    if Equals(index, 1) {
+      return n"radio_station_03_elec_ind";
+    }
+
+    if Equals(index, 2) {
+      return n"radio_station_04_hiphop";
+    }
+
+    if Equals(index, 3) {
+      return n"radio_station_07_aggro_techno";
+    }
+
+    if Equals(index, 4) {
+      return n"radio_station_09_downtempo";
+    }
+
+    if Equals(index, 5) {
+      return n"radio_station_01_att_rock";
+    }
+
+    if Equals(index, 6) {
+      return n"radio_station_05_pop";
+    }
+
+    if Equals(index, 7) {
+      return n"radio_station_10_latino";
+    }
+
+    if Equals(index, 8) {
+      return n"radio_station_11_metal";
+    }
+
+    if Equals(index, 9) {
+      return n"radio_station_06_minim_techno";
+    }
+
+    if Equals(index, 10) {
+      return n"radio_station_08_jazz";
+    }
+
+    if Equals(index, 11) {
+      return n"radio_station_12_growl_fm";
+    }
+
+    if Equals(index, 12) {
+      return n"radio_station_13_dark_star";
+    }
+
+    if Equals(index, 13) {
+      return n"radio_station_14_impulse_fm";
+    }
+
+    if Equals(index, 14) {
+      return n"radio_station_15_edgerunners";
+    }
+
+    return n"";
   }
 
   private func GetStationSongs(index: Int32) -> array<CName> {
@@ -347,7 +402,6 @@ public class AWNativeRadioSkipService extends ScriptableService {
     player: wref<PlayerPuppet>,
     mounted: Bool
   ) -> CName {
-    let blackboard: ref<IBlackboard>;
     let pocketRadio: ref<PocketRadio>;
     let vehicle: wref<VehicleObject>;
 
@@ -372,14 +426,7 @@ public class AWNativeRadioSkipService extends ScriptableService {
       return n"";
     }
 
-    blackboard = vehicle.GetBlackboard();
-
-    if !IsDefined(blackboard)
-      || !blackboard.GetBool(
-        GetAllBlackboardDefs()
-          .Vehicle
-          .VehRadioState
-      ) {
+    if !vehicle.IsRadioReceiverActive() {
       return n"";
     }
 
@@ -391,7 +438,6 @@ public class AWNativeRadioSkipService extends ScriptableService {
     mounted: Bool,
     currentSong: CName
   ) -> Int32 {
-    let blackboard: ref<IBlackboard>;
     let index: Int32;
     let pocketRadio: ref<PocketRadio>;
     let vehicle: wref<VehicleObject>;
@@ -423,14 +469,7 @@ public class AWNativeRadioSkipService extends ScriptableService {
       return -1;
     }
 
-    blackboard = vehicle.GetBlackboard();
-
-    if !IsDefined(blackboard)
-      || !blackboard.GetBool(
-        GetAllBlackboardDefs()
-          .Vehicle
-          .VehRadioState
-      ) {
+    if !vehicle.IsRadioReceiverActive() {
       return -1;
     }
 
@@ -1385,6 +1424,10 @@ public class AWNativeRadioSkipService extends ScriptableService {
       station,
       nextSong
     );
+
+    if mounted {
+      AWRadioDashboardService.ScheduleNativeRefresh(n"native-skip");
+    }
 
     this.Lock();
 

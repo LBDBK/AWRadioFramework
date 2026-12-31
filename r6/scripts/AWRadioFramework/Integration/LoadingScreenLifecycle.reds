@@ -3,8 +3,6 @@ module AWRadioFramework
 public abstract class AWRadioLoadingLifecycleParity04 {
   public static func Enter(source: CName) -> Void {
     let service = AWRadioService.Get();
-    let running = IsDefined(service) && service.IsPlaybackRunning();
-    let muted = false;
     let blackboardSystem = GameInstance.GetBlackboardSystem(GetGameInstance());
     let uiBlackboard: ref<IBlackboard>;
 
@@ -18,9 +16,6 @@ public abstract class AWRadioLoadingLifecycleParity04 {
         && uiBlackboard.GetBool(
           GetAllBlackboardDefs().UI_System.IsInMenu
         ) {
-        FTLog(
-          "[AWRadioFramework][PARITY04] LOADING-ENTER ignored: progress widget created inside UI menu"
-        );
         return;
       }
     }
@@ -31,22 +26,14 @@ public abstract class AWRadioLoadingLifecycleParity04 {
     );
 
     if IsDefined(service) {
-      muted = service.MuteForLoadingScreen();
+      service.MuteForLoadingScreen();
     }
-
-    FTLog(
-      s"[AWRadioFramework][PARITY04] LOADING-ENTER source=\(source) service=\(IsDefined(service)) runningBefore=\(running) muted=\(muted)"
-    );
   }
 
   public static func FinishGeneric(source: CName) -> Void {
     let service = AWRadioService.Get();
     let pending = IsDefined(service)
       && service.IsGenericLoadingScreenRestorePending();
-
-    FTLog(
-      s"[AWRadioFramework][PARITY04] LOADING-FINISH source=\(source) genericPending=\(pending)"
-    );
 
     if pending
       && service.ArmLoadingScreenRestore(

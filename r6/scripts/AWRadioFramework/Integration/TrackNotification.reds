@@ -84,8 +84,9 @@ public abstract class AWRadioTrackNotificationHelper {
 private final func TryShowVehicleRadioNotification() -> Bool {
   let animationOptions: inkAnimOptions;
   let dpadAction: ref<DPADActionPerformed>;
-  let result: Bool;
   let service: ref<AWRadioService>;
+  let player: wref<PlayerPuppet>;
+  let result: Bool;
   let station: ref<AWRadioStationDefinition>;
   let stationTitle: String;
   let trackTitle: String;
@@ -93,10 +94,18 @@ private final func TryShowVehicleRadioNotification() -> Bool {
   result = wrappedMethod();
 
   service = AWRadioService.Get();
+  player = GetPlayer(GetGameInstance());
 
   if !IsDefined(service)
-    || service.GetActiveStationIndex() < 0
-    || !service.ShouldShowTrackNotification() {
+    || service.GetActiveStationIndex() < 0 {
+    return result;
+  }
+
+  if !IsDefined(player) || !IsDefined(GetMountedVehicle(player)) {
+    return result;
+  }
+
+  if !service.ShouldShowTrackNotification() {
     return result;
   }
 
@@ -128,11 +137,13 @@ private final func TryShowVehicleRadioNotification() -> Bool {
   dpadAction.state = EUIActionState.COMPLETED;
   this.QueueEvent(dpadAction);
 
-  AWRadioTrackNotificationHelper.SetNotificationText(
+  if AWRadioTrackNotificationHelper.SetNotificationText(
     this,
     stationTitle,
     trackTitle
-  );
+  ) {
+    return true;
+  }
 
   return result;
 }

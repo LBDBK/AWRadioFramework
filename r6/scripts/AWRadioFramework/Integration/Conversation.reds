@@ -37,6 +37,7 @@ public func HandleRestriction(
   let isSceneTier = EnumInt(restriction)
     == EnumInt(PocketRadioRestrictions.SceneTier);
   let service = AWRadioService.Get();
+
   if restricted && IsDefined(service) {
     service.SetPocketRadioRestrictionState(
       restriction,
@@ -72,12 +73,12 @@ public func HandleRestriction(
     this.IsRestricted(),
     n"pocket-radio-restriction"
   );
-
 }
 
 @wrapMethod(PocketRadio)
 public func HandleRestrictionStateChanged() -> Void {
   let service = AWRadioService.Get();
+
   wrappedMethod();
 
   AWRadioRestrictionBridge.Sync(
@@ -85,5 +86,4 @@ public func HandleRestrictionStateChanged() -> Void {
     this.IsRestricted(),
     n"pocket-radio-restriction-state"
   );
-
 }

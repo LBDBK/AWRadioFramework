@@ -267,6 +267,10 @@ public abstract class AWRadioVehicleTransitionBridge {
 
     vehicle.ToggleRadioReceiver(false);
 
+    if !vehicle.IsRadioReceiverActive() {
+      service.RecordMountedReceiverOwnership(vehicle);
+    }
+
     component = vehicle.GetVehicleComponent();
 
     if IsDefined(component) {
@@ -301,7 +305,33 @@ public abstract class AWRadioVehicleTransitionBridge {
       }
     }
 
+    AWRadioDashboardService.Refresh(n"mounted-state-sync");
+
     return true;
+  }
+
+  public static func HandleNativeReceiverActivation(index: Uint32) -> Void {
+    let service = AWRadioService.Get();
+    let player = GetPlayer(GetGameInstance());
+    let vehicle: wref<VehicleObject>;
+
+    if !IsDefined(service) || !service.HasActivePlayback() || !IsDefined(player) {
+      return;
+    }
+
+    vehicle = GetMountedVehicle(player);
+    if !IsDefined(vehicle)
+      || !vehicle.IsRadioReceiverActive()
+      || NotEquals(vehicle.GetCurrentRadioIndex(), index)
+      || service.IsCustomStation(Cast<Int32>(index)) {
+      return;
+    }
+
+    if !service.CanEnforceMountedReceiverOwnership(vehicle) {
+      return;
+    }
+
+    AWRadioVehicleTransitionBridge.SyncMountedState(service.IsPlaybackRunning(), n"late-native-receiver");
   }
 
   public static func ScheduleMountedStateSync(
@@ -470,6 +500,8 @@ protected func OnEnter(
 ) -> Void {
   let service = AWRadioService.Get();
 
+  AWRadioDashboardService.BeginMount();
+
   wrappedMethod(
     stateContext,
     scriptInterface
@@ -546,16 +578,30 @@ protected func OnEnter(
       );
     }
   }
+
+  AWRadioDashboardService.Refresh(n"vehicle-mount");
 }
 
 @wrapMethod(PocketRadio)
 private func HandleVehicleRadioStationChanged(
   evt: ref<VehicleRadioStationChanged>
 ) -> Void {
+  let nativeActive: Bool;
+  let nativeIndex: Uint32;
+
+  if IsDefined(evt) {
+    nativeActive = evt.isActive;
+    nativeIndex = evt.radioIndex;
+  }
+
   AWRadioVehicleTransitionBridge
     .RewriteStationChange(evt);
 
   wrappedMethod(evt);
+
+  if nativeActive {
+    AWRadioVehicleTransitionBridge.HandleNativeReceiverActivation(nativeIndex);
+  }
 }
 
 @wrapMethod(PocketRadio)
@@ -564,6 +610,12 @@ private func HandleVehicleUnmounted(
 ) -> Void {
   let onFootShouldPlay: Bool;
   let service = AWRadioService.Get();
+
+  AWRadioDashboardService.ReleaseMountedVehicle(vehicle);
+
+  if IsDefined(service) {
+    service.ClearMountedReceiverOwnership(vehicle);
+  }
 
   if IsDefined(service)
     && service.HasActivePlayback()
@@ -631,6 +683,7 @@ private func HandleVehicleUnmounted(
       n"vehicle-unmount-native"
     );
   }
+
 }
 
 @wrapMethod(PocketRadio)
