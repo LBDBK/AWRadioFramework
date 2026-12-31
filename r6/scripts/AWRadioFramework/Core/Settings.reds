@@ -43,6 +43,31 @@ public class AWRadioFrameworkSettings extends ScriptableSystem {
   @runtimeProperty("ModSettings.description", "Enables fixed controller combinations: Skip Song = LB/L1 + D-Pad Right; Repeat Song = LB/L1 + D-Pad Left.")
   public let controllerGamepadBindings: Bool = false;
 
+  @runtimeProperty("ModSettings.mod", "AW Radio Framework")
+  @runtimeProperty("ModSettings.category", "Dashboard Radio")
+  @runtimeProperty("ModSettings.category.order", "3")
+  @runtimeProperty("ModSettings.displayName", "Dashboard Now Playing")
+  @runtimeProperty("ModSettings.description", "Displays the current artist and song on supported vehicle dashboards instead of the radio station name. Applies to native and AWRadioFramework stations.")
+  public let dashboardNowPlaying: Bool = true;
+
+  @runtimeProperty("ModSettings.mod", "AW Radio Framework")
+  @runtimeProperty("ModSettings.category", "Dashboard Radio")
+  @runtimeProperty("ModSettings.category.order", "3")
+  @runtimeProperty("ModSettings.displayName", "Station Name Introduction")
+  @runtimeProperty("ModSettings.description", "Shows the station name for three seconds when entering a vehicle with its radio on, turning the radio on or changing stations. Requires Dashboard Now Playing.")
+  public let dashboardStationIntroduction: Bool = true;
+
+  private let m_lastDashboardNowPlaying: Bool;
+  private let m_lastDashboardStationIntroduction: Bool;
+
+  public func IsDashboardStationIntroductionEnabled() -> Bool {
+    return this.dashboardStationIntroduction;
+  }
+
+  public func IsDashboardNowPlayingEnabled() -> Bool {
+    return this.dashboardNowPlaying;
+  }
+
   public static func Get() -> ref<AWRadioFrameworkSettings> {
     return GameInstance
       .GetScriptableSystemsContainer(GetGameInstance())
@@ -71,6 +96,10 @@ public class AWRadioFrameworkSettings extends ScriptableSystem {
     let service = AWRadioService.Get();
 
     ModSettings.RegisterListenerToClass(this);
+    ModSettings.RegisterListenerToModifications(this);
+    this.m_lastDashboardNowPlaying = this.dashboardNowPlaying;
+    this.m_lastDashboardStationIntroduction = this.dashboardStationIntroduction;
+    AWRadioDashboardService.ApplySetting(this.dashboardNowPlaying);
 
     if IsDefined(service) {
       service.SetLiveRadioSimulationEnabled(
@@ -81,12 +110,22 @@ public class AWRadioFrameworkSettings extends ScriptableSystem {
   }
 
   private func OnDetach() -> Void {
+    ModSettings.UnregisterListenerToModifications(this);
     ModSettings.UnregisterListenerToClass(this);
   }
 
   public cb func OnModSettingsChange() -> Void {
     let musicDuck = AWRadioMusicDuckSystem.Get();
     let service = AWRadioService.Get();
+
+    if NotEquals(this.m_lastDashboardNowPlaying, this.dashboardNowPlaying) {
+      this.m_lastDashboardNowPlaying = this.dashboardNowPlaying;
+      AWRadioDashboardService.ApplySetting(this.dashboardNowPlaying);
+    }
+    if NotEquals(this.m_lastDashboardStationIntroduction, this.dashboardStationIntroduction) {
+      this.m_lastDashboardStationIntroduction = this.dashboardStationIntroduction;
+      AWRadioDashboardService.ApplyIntroductionSetting(this.dashboardStationIntroduction);
+    }
 
     if IsDefined(musicDuck) {
       musicDuck.OnFeatureSettingChanged(
@@ -105,6 +144,5 @@ public class AWRadioFrameworkSettings extends ScriptableSystem {
         n"mod-settings"
       );
     }
-
   }
 }

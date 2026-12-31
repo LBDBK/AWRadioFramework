@@ -6,22 +6,25 @@ import Codeware.*
 public class AWRadioTrackEndCallback extends DelayCallback {
   private let m_service: wref<AWRadioService>;
   private let m_generation: Int32;
+  private let m_revision: Int32;
 
   public static func Create(
     service: wref<AWRadioService>,
-    generation: Int32
+    generation: Int32,
+    revision: Int32
   ) -> ref<AWRadioTrackEndCallback> {
     let callback = new AWRadioTrackEndCallback();
 
     callback.m_service = service;
     callback.m_generation = generation;
+    callback.m_revision = revision;
 
     return callback;
   }
 
   public func Call() -> Void {
     if IsDefined(this.m_service) {
-      this.m_service.OnTrackElapsed(this.m_generation);
+      this.m_service.OnTrackElapsed(this.m_generation, this.m_revision);
     }
   }
 }
@@ -184,12 +187,19 @@ public class AWRadioService extends ScriptableService {
   private let m_stationValidationWarningShown: Bool;
   private let m_stationValidationMenuController: wref<SingleplayerMenuGameController>;
   private let m_activeStation: ref<AWRadioStationDefinition>;
+  private let m_mountedReceiverOwner: wref<VehicleObject>;
   private let m_trackIndex: Int32;
   private let m_trackOrder: array<Int32>;
   private let m_trackOrderPosition: Int32;
   private let m_currentEvent: CName;
   private let m_currentSound: ref<DynamicSoundEvent>;
   private let m_generation: Int32;
+  private let m_trackEndID: DelayID;
+  private let m_trackEndArmed: Bool;
+  private let m_trackEndRevision: Int32;
+  private let m_trackEndGeneration: Int32;
+  private let m_menuTrackGeneration: Int32;
+  private let m_menuTrackRemaining: Float;
   private let m_repeatCurrentTrack: Bool;
   private let m_isPaused: Bool;
   private let m_manualPauseGeneration: Int32;
@@ -262,6 +272,7 @@ public class AWRadioService extends ScriptableService {
   }
 
   private cb func OnLoad() -> Void {
+    this.m_menuTrackRemaining = -1.0;
 
     this.m_callbackSystem = GameInstance.GetCallbackSystem();
 
@@ -673,7 +684,44 @@ public class AWRadioService extends ScriptableService {
     return changed;
   }
 
+  public func RecordMountedReceiverOwnership(vehicle: wref<VehicleObject>) -> Void {
+    this.m_mountedReceiverOwner = vehicle;
+  }
+
+  public func ClearMountedReceiverOwnership(vehicle: wref<VehicleObject>) -> Void {
+    if Equals(this.m_mountedReceiverOwner, vehicle) {
+      this.m_mountedReceiverOwner = null;
+    }
+  }
+
+  public func CanEnforceMountedReceiverOwnership(vehicle: wref<VehicleObject>) -> Bool {
+    let player = GetPlayer(GetGameInstance());
+
+    if !this.m_sessionReady
+      || !this.HasActivePlayback()
+      || !IsDefined(vehicle)
+      || !IsDefined(player)
+      || NotEquals(this.m_mountedReceiverOwner, vehicle)
+      || NotEquals(GetMountedVehicle(player), vehicle)
+      || !vehicle.IsPlayerDriver() {
+      return false;
+    }
+
+    return Equals(PlayerPuppet.GetSceneTier(player), 1)
+      && !this.IsRadioControlRestricted()
+      && !this.IsEffectiveNativePocketRadioRestricted()
+      && !this.m_restrictionSceneTier
+      && !this.m_conversationSceneTierRestricted
+      && !this.m_restrictionVehicleScene
+      && !this.m_restrictionVehicleBlockPocketRadio
+      && !this.m_restrictionQuestContentLock
+      && !StatusEffectSystem.ObjectHasStatusEffectWithTag(player, n"VehicleScene")
+      && !StatusEffectSystem.ObjectHasStatusEffectWithTag(player, n"VehicleBlockPocketRadio")
+      && !StatusEffectSystem.ObjectHasStatusEffectWithTag(vehicle, n"VehicleBlockRadioInput");
+  }
+
   public func ReleaseForNativeRadio() -> Void {
+    this.m_mountedReceiverOwner = null;
     if IsDefined(this.m_activeStation) {
       this.Stop();
     }
@@ -717,6 +765,15 @@ public class AWRadioService extends ScriptableService {
       && this.GetTargetVolume() > 0.0;
   }
 
+  private func IsVehicleCallMenuShown() -> Bool {
+    let board = GameInstance
+      .GetBlackboardSystem(GetGameInstance())
+      .Get(GetAllBlackboardDefs().UIGameData);
+
+    return IsDefined(board)
+      && board.GetBool(GetAllBlackboardDefs().UIGameData.Popup_VehiclesManager_IsShown);
+  }
+
   public func SetGameMenuActive(
     active: Bool,
     source: CName
@@ -731,10 +788,12 @@ public class AWRadioService extends ScriptableService {
     this.m_uiMenuActive = active;
 
     if active {
+      this.m_menuTrackRemaining = -1.0;
       if this.HasActivePlayback() {
         if this.m_isPaused {
           this.PrepareManualPauseForMenu(source);
         } else {
+          this.CaptureMenuTrackDeadline();
           this.m_volumeFadeGeneration += 1;
           this.m_currentSound.SetVolume(
             0.0,
@@ -773,6 +832,12 @@ public class AWRadioService extends ScriptableService {
       track = this.GetCurrentTrack();
       position = this.m_currentSound.Position();
 
+      if IsDefined(track) && !this.m_loadingScreenMuted {
+        if this.TryRetuneLiveRadioAfterMenu() {
+          return;
+        }
+      }
+
       if IsDefined(track)
         && position >= 0.0 {
         this.m_pausedPosition = ClampF(
@@ -782,6 +847,11 @@ public class AWRadioService extends ScriptableService {
         );
         this.m_playbackAnchor = this.m_pausedPosition;
         this.m_playbackStartedAt = this.GetPlaybackClock();
+      }
+
+      if IsDefined(track) && !this.m_loadingScreenMuted
+        && (!this.IsLiveRadioSimulationEnabled() || this.m_repeatCurrentTrack) {
+        this.ReconcileTrackEndAfterMenu(track, position);
       }
 
       this.ApplyActiveVolumeTween(
@@ -1007,7 +1077,6 @@ public class AWRadioService extends ScriptableService {
     );
   }
 
-
   public func SetAutonomousRideState(
     autodriveEnabled: Bool,
     cinematicCameraActive: Bool,
@@ -1067,12 +1136,18 @@ public class AWRadioService extends ScriptableService {
       return true;
     }
 
-    return false;
+    if this.m_delamainTaxiActive {
+      return false;
+    }
+
+    return this.m_restrictionPhoneNoCalling
+      || this.m_restrictionFastForwardHintActive;
   }
 
   private func HasBlockingMountedRestrictionExceptFastForwardHint() -> Bool {
     return this.m_restrictionSceneTier
       || this.m_restrictionUpperBodyState
+      || this.m_restrictionQuestContentLock
       || this.m_restrictionInDaClub
       || this.m_restrictionBlockFastTravel
       || this.m_restrictionVehicleScene
@@ -1083,63 +1158,22 @@ public class AWRadioService extends ScriptableService {
       || this.m_restrictionFastForward;
   }
 
-  private func IsCurrentRideDelamain() -> Bool {
-    let autodrive = GameInstance
-      .GetScriptableSystemsContainer(GetGameInstance())
-      .Get(n"AutoDriveSystem") as AutoDriveSystem;
-
-    if this.m_delamainTaxiActive {
-      return true;
-    }
-
-    return IsDefined(autodrive)
-      && autodrive.GetAutodriveEnabled()
-      && autodrive.GetAutodriveIsDelamain();
-  }
-
-  private func IsCurrentRideStandardAutodrive() -> Bool {
-    let autodrive = GameInstance
-      .GetScriptableSystemsContainer(GetGameInstance())
-      .Get(n"AutoDriveSystem") as AutoDriveSystem;
-
-    if IsDefined(autodrive) && autodrive.GetAutodriveEnabled() {
-      return !autodrive.GetAutodriveIsDelamain();
-    }
-
-    return this.m_autodriveEnabled
-      && !this.m_delamainTaxiActive;
-  }
-
-  private func HasExplicitMountedAudioRestriction() -> Bool {
-    return this.m_restrictionSceneTier
-      || this.m_restrictionInDaClub
-      || this.m_restrictionPhoneCall
-      || this.m_restrictionFastForward;
-  }
-
   public func IsEffectiveNativePocketRadioRestricted() -> Bool {
-    if this.IsPocketRadioAlwaysAvailableEnabled()
-      || !this.m_nativePocketRadioRestricted {
+    if this.IsPocketRadioAlwaysAvailableEnabled() {
       return false;
     }
 
-    if this.IsPlayerMounted() && !this.IsCurrentRideDelamain() {
-      if this.IsCurrentRideStandardAutodrive() {
-        return this.HasExplicitMountedAudioRestriction();
-      }
+    if !this.m_nativePocketRadioRestricted {
+      return false;
+    }
 
-      if !this.HasAnyTrackedPocketRadioRestriction() {
-        return false;
-      }
-
-      if (
+    if this.IsPlayerMounted()
+      && (
         this.m_restrictionFastForwardHintActive
         || this.m_mountedFastForwardHintReleasePending
-        || this.m_restrictionQuestContentLock
       )
-        && !this.HasBlockingMountedRestrictionExceptFastForwardHint() {
-        return false;
-      }
+      && !this.HasBlockingMountedRestrictionExceptFastForwardHint() {
+      return false;
     }
 
     if !this.m_autodriveEnabled
@@ -1149,13 +1183,11 @@ public class AWRadioService extends ScriptableService {
     }
 
     if !this.HasAnyTrackedPocketRadioRestriction() {
-      return this.IsCurrentRideDelamain()
-        && !this.m_autodriveReleasePending;
+      return !this.m_autodriveReleasePending;
     }
 
     return this.HasBlockingAutonomousRestriction();
   }
-
 
   public func SetPhoneCallConversationRestricted(
     restricted: Bool
@@ -1458,6 +1490,7 @@ public class AWRadioService extends ScriptableService {
     if !this.IsLoadingScreenRestorePending()
       || this.m_loadingScreenSeekPrepared
       || this.m_loadingRestoreScheduled {
+
       return false;
     }
 
@@ -1499,6 +1532,7 @@ public class AWRadioService extends ScriptableService {
     }
 
     this.m_generation += 1;
+    this.CancelTrackEnd();
     this.m_volumeFadeGeneration += 1;
 
     this.m_currentSound.SetVolume(0.0);
@@ -1536,6 +1570,7 @@ public class AWRadioService extends ScriptableService {
     );
 
     this.m_generation += 1;
+    this.CancelTrackEnd();
     this.m_volumeFadeGeneration += 1;
 
     this.m_currentSound.SetVolume(
@@ -1572,6 +1607,7 @@ public class AWRadioService extends ScriptableService {
       && IsDefined(track);
 
     if !shouldPrepare {
+
       return false;
     }
 
@@ -1616,7 +1652,6 @@ public class AWRadioService extends ScriptableService {
   }
 
   public func CompleteRestoreAfterLoadingScreen() -> Bool {
-    let callback: ref<AWRadioTrackEndCallback>;
     let effectiveVolume: Float;
     let position = this.m_loadingScreenPosition;
     let remaining: Float;
@@ -1632,6 +1667,7 @@ public class AWRadioService extends ScriptableService {
       && IsDefined(track);
 
     if !shouldRestore {
+
       return false;
     }
 
@@ -1641,7 +1677,8 @@ public class AWRadioService extends ScriptableService {
     );
 
     if this.m_conversationMuted
-      || this.m_combatMusicSuppressed {
+      || this.m_combatMusicSuppressed
+      || this.IsVehicleCallMenuShown() {
       effectiveVolume = 0.0;
     } else {
       effectiveVolume = this.GetEffectiveVolume();
@@ -1659,14 +1696,7 @@ public class AWRadioService extends ScriptableService {
 
     this.m_generation += 1;
 
-    callback = AWRadioTrackEndCallback.Create(
-      this,
-      this.m_generation
-    );
-
-    GameInstance
-      .GetDelaySystem(GetGameInstance())
-      .DelayCallback(callback, remaining, false);
+    this.ScheduleTrackEnd(remaining, n"schedule-loading-restore");
 
     this.ClearLoadingScreenMuteState();
 
@@ -1706,6 +1736,7 @@ public class AWRadioService extends ScriptableService {
     );
 
     this.m_generation += 1;
+    this.CancelTrackEnd();
     this.m_manualPauseGeneration += 1;
     this.m_volumeFadeGeneration += 1;
     this.m_isPaused = true;
@@ -1726,7 +1757,6 @@ public class AWRadioService extends ScriptableService {
   public func ResumePlayback(
     source: CName
   ) -> Bool {
-    let callback: ref<AWRadioTrackEndCallback>;
     let remaining: Float;
     let track = this.GetCurrentTrack();
 
@@ -1758,14 +1788,7 @@ public class AWRadioService extends ScriptableService {
 
     this.m_generation += 1;
 
-    callback = AWRadioTrackEndCallback.Create(
-      this,
-      this.m_generation
-    );
-
-    GameInstance
-      .GetDelaySystem(GetGameInstance())
-      .DelayCallback(callback, remaining, false);
+    this.ScheduleTrackEnd(remaining, n"schedule-resume");
 
     return true;
   }
@@ -1980,6 +2003,7 @@ public class AWRadioService extends ScriptableService {
   private func GetTargetVolume() -> Float {
     if this.m_isPaused
       || this.m_uiMenuActive
+      || this.IsVehicleCallMenuShown()
       || this.m_timeSkipMenuActive
       || this.m_photoModeActive
       || this.m_loadingScreenMuted
@@ -2004,7 +2028,110 @@ public class AWRadioService extends ScriptableService {
     );
   }
 
-  public func OnTrackElapsed(generation: Int32) -> Void {
+  private func CancelTrackEnd() -> Void {
+    let delaySystem: ref<DelaySystem>;
+
+    this.m_trackEndRevision += 1;
+    if this.m_trackEndArmed {
+      delaySystem = GameInstance.GetDelaySystem(GetGameInstance());
+      if IsDefined(delaySystem) {
+        delaySystem.CancelCallback(this.m_trackEndID);
+      }
+      this.m_trackEndArmed = false;
+    }
+  }
+
+  private func ScheduleTrackEnd(delay: Float, source: CName) -> Void {
+    let callback: ref<AWRadioTrackEndCallback>;
+    let delaySystem = GameInstance.GetDelaySystem(GetGameInstance());
+
+    this.CancelTrackEnd();
+    this.m_trackEndGeneration = this.m_generation;
+    if !IsDefined(delaySystem) {
+      return;
+    }
+    callback = AWRadioTrackEndCallback.Create(this, this.m_generation, this.m_trackEndRevision);
+    this.m_trackEndID = delaySystem.DelayCallback(callback, delay, false);
+    this.m_trackEndArmed = true;
+  }
+
+  private func CaptureMenuTrackDeadline() -> Void {
+    let delaySystem = GameInstance.GetDelaySystem(GetGameInstance());
+    if !this.m_trackEndArmed || NotEquals(this.m_trackEndGeneration, this.m_generation)
+      || !IsDefined(delaySystem) {
+      return;
+    }
+    this.m_menuTrackGeneration = this.m_generation;
+    this.m_menuTrackRemaining = MaxF(delaySystem.GetRemainingDelayTime(this.m_trackEndID), 0.0);
+  }
+
+  private func TryRetuneLiveRadioAfterMenu() -> Bool {
+    let delaySystem = GameInstance.GetDelaySystem(GetGameInstance());
+    let remaining: Float;
+    let advanced: Float;
+    let position: Float;
+
+    if !this.IsLiveRadioSimulationEnabled() || this.m_repeatCurrentTrack
+      || this.m_menuTrackRemaining < 0.0
+      || NotEquals(this.m_menuTrackGeneration, this.m_generation)
+      || NotEquals(this.m_trackEndGeneration, this.m_generation)
+      || !this.m_trackEndArmed || !IsDefined(delaySystem) {
+      return false;
+    }
+
+    remaining = MaxF(delaySystem.GetRemainingDelayTime(this.m_trackEndID), 0.0);
+    advanced = MaxF(this.m_menuTrackRemaining - remaining, 0.0);
+
+    if advanced <= 0.15 {
+      return false;
+    }
+
+    position = this.PrepareLiveRadioTuneIn(this.m_activeStation);
+    if position < 0.0 || ArraySize(this.m_trackOrder) <= 0 {
+      return false;
+    }
+
+    this.PlayLiveRadioTrackAtPosition(position);
+    return true;
+  }
+
+  private func ReconcileTrackEndAfterMenu(track: ref<AWRadioTrackDefinition>, audioPosition: Float) -> Void {
+    let delaySystem = GameInstance.GetDelaySystem(GetGameInstance());
+    let position = audioPosition;
+    let remaining: Float;
+    let scheduledRemaining: Float = 0.0;
+
+    if NotEquals(this.m_trackEndGeneration, this.m_generation) || !IsDefined(delaySystem) {
+      return;
+    }
+
+    if position < 0.0 {
+      if Equals(this.m_menuTrackGeneration, this.m_generation) && this.m_menuTrackRemaining >= 0.0 {
+        position = track.duration - this.m_menuTrackRemaining;
+      } else {
+        position = this.m_playbackAnchor + MaxF(this.GetPlaybackClock() - this.m_playbackStartedAt, 0.0);
+      }
+      this.m_pausedPosition = ClampF(position, 0.0, track.duration);
+      this.m_playbackAnchor = this.m_pausedPosition;
+      this.m_playbackStartedAt = this.GetPlaybackClock();
+    }
+    position = ClampF(position, 0.0, track.duration);
+    remaining = MaxF(track.duration - position, 0.10);
+
+    if this.m_trackEndArmed {
+      scheduledRemaining = MaxF(delaySystem.GetRemainingDelayTime(this.m_trackEndID), 0.0);
+    }
+
+    if !this.m_trackEndArmed || remaining > scheduledRemaining + 0.10 {
+      this.ScheduleTrackEnd(remaining, n"schedule-menu-resync");
+    }
+  }
+
+  public func OnTrackElapsed(generation: Int32, revision: Int32) -> Void {
+    if NotEquals(revision, this.m_trackEndRevision) || !this.m_trackEndArmed {
+      return;
+    }
+    this.m_trackEndArmed = false;
     if NotEquals(generation, this.m_generation) {
       return;
     }
@@ -2015,7 +2142,8 @@ public class AWRadioService extends ScriptableService {
     }
 
     if this.m_uiMenuActive
-      && this.IsLiveRadioSimulationEnabled() {
+      && this.IsLiveRadioSimulationEnabled()
+      && !this.m_repeatCurrentTrack {
       this.m_generation += 1;
       this.m_volumeFadeGeneration += 1;
 
@@ -2029,6 +2157,10 @@ public class AWRadioService extends ScriptableService {
       this.m_outputVolume = 0.0;
       this.m_liveRadioMenuRolloverPending = true;
 
+      return;
+    }
+
+    if this.m_uiMenuActive {
       return;
     }
 
@@ -2479,64 +2611,62 @@ public class AWRadioService extends ScriptableService {
     return order;
   }
 
-  private func LiveRadioOrdersEqual(
-    first: array<Int32>,
-    second: array<Int32>
-  ) -> Bool {
-    let i = 0;
+  private func BuildConstrainedTrackOrder(
+    anchor: array<Int32>,
+    shuffledPositions: array<Int32>
+  ) -> array<Int32> {
+    let order: array<Int32>;
+    let count = ArraySize(anchor);
+    let split: Int32 = count / 2;
+    let i: Int32;
+    let position: Int32;
 
-    if NotEquals(
-      ArraySize(first),
-      ArraySize(second)
-    ) {
-      return false;
-    }
-
-    while i < ArraySize(first) {
-      if NotEquals(first[i], second[i]) {
-        return false;
+    i = 0;
+    while i < count {
+      position = shuffledPositions[i];
+      if position < split {
+        ArrayPush(order, anchor[position]);
       }
-
       i += 1;
     }
 
-    return true;
+    i = 0;
+    while i < count {
+      position = shuffledPositions[i];
+      if position >= split {
+        ArrayPush(order, anchor[position]);
+      }
+      i += 1;
+    }
+
+    return order;
   }
 
   private func BuildLiveRadioTrackOrder(
     station: ref<AWRadioStationDefinition>,
     cycle: Int32
   ) -> array<Int32> {
-    let count: Int32;
     let order: array<Int32>;
-    let previousOrder: array<Int32>;
-    let temporaryIndex: Int32;
+    let anchor: array<Int32>;
 
     order = this.BuildLiveRadioRawTrackOrder(
       station,
       cycle
     );
-    count = ArraySize(order);
 
-    if cycle <= 0 || count <= 2 {
+    if cycle <= 0 || ArraySize(order) <= 1 {
       return order;
     }
 
-    previousOrder = this.BuildLiveRadioRawTrackOrder(
+    anchor = this.BuildLiveRadioRawTrackOrder(
       station,
-      cycle - 1
+      0
     );
 
-    if this.LiveRadioOrdersEqual(
-      order,
-      previousOrder
-    ) {
-      temporaryIndex = order[0];
-      order[0] = order[1];
-      order[1] = temporaryIndex;
-    }
-
-    return order;
+    return this.BuildConstrainedTrackOrder(
+      anchor,
+      order
+    );
   }
 
   private func PrepareLiveRadioTuneIn(
@@ -2549,10 +2679,7 @@ public class AWRadioService extends ScriptableService {
     let i: Int32;
     let initialPhase: Float;
     let phaseSeed: Int32;
-    let previousOrder: array<Int32>;
-    let previousTrack: Int32;
     let remaining: Float;
-    let temporaryIndex: Int32;
     let totalDuration: Float;
     let track: ref<AWRadioTrackDefinition>;
     let trackIndex: Int32;
@@ -2630,23 +2757,6 @@ public class AWRadioService extends ScriptableService {
 
     if Equals(ArraySize(currentOrder), 0) {
       return -1.0;
-    }
-
-    if cycle > 0 && count > 1 {
-      previousOrder = this.BuildLiveRadioTrackOrder(
-        station,
-        cycle - 1
-      );
-
-      if Equals(ArraySize(previousOrder), count) {
-        previousTrack = previousOrder[count - 1];
-
-        if Equals(currentOrder[0], previousTrack) {
-          temporaryIndex = currentOrder[0];
-          currentOrder[0] = currentOrder[1];
-          currentOrder[1] = temporaryIndex;
-        }
-      }
     }
 
     ArrayClear(this.m_trackOrder);
@@ -2747,12 +2857,13 @@ public class AWRadioService extends ScriptableService {
     let i: Int32;
     let randomIndex: Int32;
     let temporaryIndex: Int32;
+    let order: array<Int32>;
 
-    ArrayClear(this.m_trackOrder);
     this.m_trackOrderPosition = 0;
     this.m_trackIndex = 0;
 
     if !IsDefined(this.m_activeStation) {
+      ArrayClear(this.m_trackOrder);
       return;
     }
 
@@ -2760,7 +2871,7 @@ public class AWRadioService extends ScriptableService {
     i = 0;
 
     while i < count {
-      ArrayPush(this.m_trackOrder, i);
+      ArrayPush(order, i);
       i += 1;
     }
 
@@ -2768,18 +2879,33 @@ public class AWRadioService extends ScriptableService {
 
     while i > 0 {
       randomIndex = RandRange(0, i);
-      temporaryIndex = this.m_trackOrder[i];
-      this.m_trackOrder[i] = this.m_trackOrder[randomIndex];
-      this.m_trackOrder[randomIndex] = temporaryIndex;
+      temporaryIndex = order[i];
+      order[i] = order[randomIndex];
+      order[randomIndex] = temporaryIndex;
       i -= 1;
+    }
+
+    if previousTrackIndex >= 0
+      && Equals(ArraySize(this.m_trackOrder), count) {
+      order = this.BuildConstrainedTrackOrder(
+        this.m_trackOrder,
+        order
+      );
     }
 
     if count > 1
       && previousTrackIndex >= 0
-      && Equals(this.m_trackOrder[0], previousTrackIndex) {
-      temporaryIndex = this.m_trackOrder[0];
-      this.m_trackOrder[0] = this.m_trackOrder[1];
-      this.m_trackOrder[1] = temporaryIndex;
+      && Equals(order[0], previousTrackIndex) {
+      temporaryIndex = order[0];
+      order[0] = order[1];
+      order[1] = temporaryIndex;
+    }
+
+    ArrayClear(this.m_trackOrder);
+    i = 0;
+    while i < count {
+      ArrayPush(this.m_trackOrder, order[i]);
+      i += 1;
     }
 
     if count > 0 {
@@ -2788,7 +2914,6 @@ public class AWRadioService extends ScriptableService {
   }
 
   private func PlayCurrentTrack() -> Void {
-    let callback: ref<AWRadioTrackEndCallback>;
     let settings: ref<AudioSettingsExt>;
     let sound: ref<DynamicSoundEvent>;
     let track = this.GetCurrentTrack();
@@ -2829,14 +2954,7 @@ public class AWRadioService extends ScriptableService {
 
     this.m_generation += 1;
 
-    callback = AWRadioTrackEndCallback.Create(
-      this,
-      this.m_generation
-    );
-
-    GameInstance
-      .GetDelaySystem(GetGameInstance())
-      .DelayCallback(callback, track.duration, false);
+    this.ScheduleTrackEnd(track.duration, n"schedule-full");
 
     this.NotifyTrackChanged();
   }
@@ -2844,7 +2962,6 @@ public class AWRadioService extends ScriptableService {
   private func PlayLiveRadioTrackAtPosition(
     startPosition: Float
   ) -> Void {
-    let callback: ref<AWRadioTrackEndCallback>;
     let liveSeekCallback: ref<AWRadioLiveTuneInSeekCallback>;
     let position: Float;
     let remaining: Float;
@@ -2919,14 +3036,7 @@ public class AWRadioService extends ScriptableService {
       remaining = remaining + 0.10;
     }
 
-    callback = AWRadioTrackEndCallback.Create(
-      this,
-      this.m_generation
-    );
-
-    GameInstance
-      .GetDelaySystem(GetGameInstance())
-      .DelayCallback(callback, remaining, false);
+    this.ScheduleTrackEnd(remaining, n"schedule-live-tune");
 
     if startMuted {
       liveSeekCallback =
@@ -3004,6 +3114,8 @@ public class AWRadioService extends ScriptableService {
 
   private func NotifyTrackChanged() -> Void {
     let event = new VehicleRadioSongChanged();
+
+    AWRadioDashboardService.Refresh(n"custom-track");
 
     GameInstance
       .GetUISystem(GetGameInstance())
@@ -3086,11 +3198,14 @@ public class AWRadioService extends ScriptableService {
   }
 
   private func ResetContextPlaybackState() -> Void {
+    this.m_mountedReceiverOwner = null;
     this.m_onFootPlaybackEnabled = false;
     this.m_vehiclePlaybackEnabled = false;
     this.m_vehiclePlaybackInitialized = false;
   }
   private func ResetPlaybackState() -> Void {
+    this.CancelTrackEnd();
+    this.m_menuTrackRemaining = -1.0;
     this.m_activeStation = null;
     this.m_trackIndex = 0;
     ArrayClear(this.m_trackOrder);
